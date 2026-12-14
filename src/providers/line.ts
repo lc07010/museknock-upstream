@@ -3,27 +3,23 @@ import { z } from 'zod'
 import { parseJson, verifyHmac, type ProviderDelivery } from '../provider.ts'
 import type { WorkerEnv } from '../webhook.ts'
 
-const webhook = z.object({
-  events: z.array(
-    z.object({
-      webhookEventId: z.string().regex(/^[!-~]{1,128}$/),
-      type: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/),
-      timestamp: z.number().optional(),
-      source: z
-        .object({
-          type: z.string(),
-          userId: z.string().optional(),
-          groupId: z.string().optional(),
-          roomId: z.string().optional(),
-        })
-        .optional(),
-      message: z
-        .object({ id: z.string(), type: z.string(), text: z.string().optional() })
-        .optional(),
-      postback: z.object({ data: z.string() }).optional(),
-      unsend: z.object({ messageId: z.string().min(1).max(128) }).optional(),
-    }),
-  ),
+const eventSchema = z.object({
+  webhookEventId: z.string().regex(/^[!-~]{1,128}$/),
+  type: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/),
+  timestamp: z.number().optional(),
+  source: z
+    .object({
+      type: z.string(),
+      userId: z.string().optional(),
+      groupId: z.string().optional(),
+      roomId: z.string().optional(),
+    })
+    .optional(),
+  message: z
+    .object({ id: z.string(), type: z.string(), text: z.string().optional() })
+    .optional(),
+  postback: z.object({ data: z.string() }).optional(),
+  unsend: z.object({ messageId: z.string().min(1).max(128) }).optional(),
 })
 
 export async function line(
@@ -42,18 +38,41 @@ export async function line(
     throw new HTTPException(401, { message: 'Invalid LINE signature' })
   }
 
-  const parsed = webhook.safeParse(parseJson(body))
-  if (!parsed.success) throw new HTTPException(400, { message: 'Invalid LINE event batch' })
+  // A signed batch must never fail as a whole: one unexpected event (for
+  // example an image or another non-text message with a shape we do not
+  // model) would otherwise make LINE retry the batch and block later
+  // deliveries. Skip events that do not parse and acknowledge the rest.
+  const parsed = parseJson(body)
+  const rawEvents =
+    parsed && typeof parsed === 'object' && Array.isArray((parsed as { events?: unknown }).events)
+      ? (parsed as { events: unknown[] }).events
+      : []
+  const events = rawEvents.flatMap((raw) => {
+    const result = eventSchema.safeParse(raw)
+    return result.success ? [result.data] : []
+  })
   return {
-    retractedMessageIds: parsed.data.events.flatMap((event) =>
+    retractedMessageIds: events.flatMap((event) =>
       event.type === 'unsend' && event.unsend ? [event.unsend.messageId] : [],
     ),
-    events: parsed.data.events.map(({ webhookEventId, ...event }) => ({
-      key: webhookEventId,
-      messageId: event.type === 'message' ? event.message?.id : undefined,
-      type: event.type.toLowerCase(),
-      text: JSON.stringify(event),
-    })),
+    events: events.map(({ webhookEventId, ...event }) => {
+      const body =
+        event.type === 'message'
+          ? (event.message?.text ?? `[${event.message?.type ?? 'message'}]`)
+          : event.type
+      const origin =
+        event.source?.type === 'group' && event.source.groupId
+          ? `group:${event.source.groupId}`
+          : event.source?.type === 'room' && event.source.roomId
+            ? `room:${event.source.roomId}`
+            : null
+      return {
+        key: webhookEventId,
+        messageId: event.type === 'message' ? event.message?.id : undefined,
+        type: event.type.toLowerCase(),
+        text: origin ? `${origin}\n${body}` : body,
+      }
+    }),
     response: new Response(null),
   }
 }

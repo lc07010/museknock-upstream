@@ -119,7 +119,7 @@ test('LINE retains message text and omits provider credentials and reply capabil
   const worker = await startConfiguredWorker(undefined, secrets)
   t.after(() => worker.close())
   // A field above the notification limit makes its inclusion observable at the HTTP boundary.
-  const long = 'x'.repeat(32 * 1024)
+  const long = 'x'.repeat(32 * 1024 + 1)
   for (const text of ['Hi', long]) {
     const expected = text === long ? 413 : 200
     const line = JSON.stringify({
@@ -234,4 +234,44 @@ test('Slack overlapping subscriptions queue one creation under either callback o
     assert.deepEqual(queued.map(row => row.type), pairs.map(pair => allowed[0] ?? pair[0]))
     assert.deepEqual(queued.map(row => JSON.parse(row.text).ts), ['1234.000000', '1234.000001'])
   }
+})
+
+test('LINE non-text and malformed events do not block the batch', async (t) => {
+  const worker = await startConfiguredWorker(undefined, secrets)
+  t.after(() => worker.close())
+  const line = JSON.stringify({
+    destination: 'Utest',
+    events: [
+      {
+        type: 'message',
+        webhookEventId: 'IMG1',
+        timestamp: 1,
+        source: { type: 'user', userId: 'U1' },
+        message: { type: 'image', id: 'm-img', contentProvider: { type: 'line' } },
+      },
+      {
+        type: 'message',
+        webhookEventId: 'STK1',
+        source: { type: 'group', groupId: 'G1', userId: 'U1' },
+        message: { type: 'sticker', id: 'm-stk', packageId: '1', stickerId: '2' },
+      },
+      { type: 'message', webhookEventId: 'BAD1', message: { type: 'image' } },
+      {
+        type: 'message',
+        webhookEventId: 'TXT1',
+        source: { type: 'user', userId: 'U1' },
+        message: { type: 'text', id: 'm-txt', text: 'hello' },
+      },
+    ],
+  })
+  assert.equal((await post(worker.url, 'line', line, lineHeaders(line))).status, 200)
+  const rows = await worker.storedEvents()
+  assert.deepEqual(
+    rows.map(({ key, text }) => [key, text]).sort(),
+    [
+      ['IMG1', '[image]'],
+      ['STK1', 'group:G1\n[sticker]'],
+      ['TXT1', 'hello'],
+    ],
+  )
 })
