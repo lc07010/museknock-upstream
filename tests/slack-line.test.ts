@@ -269,7 +269,7 @@ test('LINE non-text and malformed events do not block the batch', async (t) => {
   assert.deepEqual(
     rows.map(({ key, text }) => [key, text]).sort(),
     [
-      ['IMG1', '[image]'],
+      ['IMG1', '[image:m-img]'],
       ['STK1', 'group:G1\n[sticker]'],
       ['TXT1', 'hello'],
     ],

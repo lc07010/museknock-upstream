@@ -56,10 +56,16 @@ export async function line(
       event.type === 'unsend' && event.unsend ? [event.unsend.messageId] : [],
     ),
     events: events.map(({ webhookEventId, ...event }) => {
+      // Content-bearing messages (image/video/audio/file) carry their
+      // message ID in the placeholder so the receiver can fetch the data
+      // from LINE's content API. Other non-text types stay plain.
+      const contentTypes = new Set(['image', 'video', 'audio', 'file'])
+      const placeholder =
+        event.message && contentTypes.has(event.message.type) && /^[!-~]{1,128}$/.test(event.message.id)
+          ? `[${event.message.type}:${event.message.id}]`
+          : `[${event.message?.type ?? 'message'}]`
       const body =
-        event.type === 'message'
-          ? (event.message?.text ?? `[${event.message?.type ?? 'message'}]`)
-          : event.type
+        event.type === 'message' ? (event.message?.text ?? placeholder) : event.type
       const origin =
         event.source?.type === 'group' && event.source.groupId
           ? `group:${event.source.groupId}`
